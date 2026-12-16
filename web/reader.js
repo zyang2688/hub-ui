@@ -1349,6 +1349,7 @@
     view.pending = [];
     view.status = null;
     view.empty = false;
+    view.truncated = false; // 上一个对话太长没读全，不关这一个的事
     view.limit = PAGE;
     view.firstId = null;
     view.follow = true;
