@@ -1,0 +1,36 @@
+{
+  "name": "hub-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "给 Claude Code 用的网页界面，基于 CloudCLI UI（非官方修改版）",
+  "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zyang2688/hub-ui.git"
+  },
+  "type": "module",
+  "bin": {
+    "hub-ui": "scripts/hub-ui.mjs"
+  },
+  "engines": {
+    "node": ">=22.15"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "scripts": {
+    "start": "node scripts/hub-ui.mjs start",
+    "test": "node --test test/*.test.mjs",
+    "scan": "node scripts/scan.mjs"
+  },
+  "dependencies": {
+    "@cloudcli-ai/cloudcli": "1.37.7"
+  },
+  "allowScripts": {
+    "@cloudcli-ai/cloudcli@1.37.7": true,
+    "bcrypt@6.0.0": true,
+    "better-sqlite3@12.11.1": true,
+    "node-pty@1.2.0-beta.19": true
+  }
+}

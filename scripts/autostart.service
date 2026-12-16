@@ -1,0 +1,19 @@
+# 模板：hub-ui autostart on 填好 {{ }} 后放进 ~/.config/systemd/user。换了 Node 版本后再运行一次那个命令。
+[Unit]
+Description=Hub UI
+
+[Service]
+ExecStart="{{NODE}}" "{{ROOT}}/scripts/hub-ui.mjs" start
+WorkingDirectory=%h
+Environment="PATH={{PATH}}"
+Environment="LANG={{LANG}}"
+Environment="HUB_UI_DIR={{DATA}}"
+Restart=on-failure
+RestartSec=10
+# 停止时只结束服务本身，不结束标签页里还在运行的 Claude。
+KillMode=process
+StandardOutput=append:{{DATA}}/logs/hub-ui.log
+StandardError=append:{{DATA}}/logs/hub-ui.log
+
+[Install]
+WantedBy=default.target

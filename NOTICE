@@ -1,0 +1,18 @@
+Hub UI
+Copyright (C) 2026 zyang2688
+
+本程序是自由软件，按 GNU Affero General Public License 第 3 版或更新的版本（AGPL-3.0-or-later）发布，全文见 LICENSE。
+
+This is an unofficial, modified version based on:
+
+  CloudCLI UI (https://github.com/siteboon/claudecodeui)
+  Copyright 2025-2026 Siteboon AI B.V. and contributors
+  Licensed under AGPL-3.0-or-later, with additional terms under Section 7
+  (see the LICENSE file of that project).
+
+Hub UI installs CloudCLI UI 1.37.7 from npm, unmodified, and changes its code in memory when it runs.
+It is not the original CloudCLI UI software, and it is not made, endorsed or supported by Siteboon AI B.V.
+
+Hub UI is not affiliated with, endorsed by or supported by Anthropic. "Claude" and "Claude Code" are
+trademarks of Anthropic, PBC, used here only to say what this software works with. Claude Code is not
+included; users install it themselves under Anthropic's terms.

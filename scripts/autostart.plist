@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 模板：hub-ui autostart on 填好 {{ }} 后放进 ~/Library/LaunchAgents。换了 Node 版本后再运行一次那个命令。 -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.hub-ui</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{NODE}}</string>
+    <string>{{ROOT}}/scripts/hub-ui.mjs</string>
+    <string>start</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>{{HOME}}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>{{HOME}}</string>
+    <key>PATH</key>
+    <string>{{PATH}}</string>
+    <key>LANG</key>
+    <string>{{LANG}}</string>
+    <key>HUB_UI_DIR</key>
+    <string>{{DATA}}</string>
+  </dict>
+  <!-- 登录后启动；异常退出时重启，正常停止时不重启。 -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <!-- 停止时只结束服务本身，不结束标签页里还在运行的 Claude。 -->
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{DATA}}/logs/hub-ui.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{DATA}}/logs/hub-ui.log</string>
+</dict>
+</plist>

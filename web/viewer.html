@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>预览</title>
+<!-- 在新标签页里预览大文件和 HTML，由 path-links.js 打开：#src=<预览地址>&path=<原路径>&project=<项目 ID>&local=1&dark=1。
+     文字按 128 KB 一块读，只留屏幕附近的几块，滚到哪里读到哪里；视频、音频交给浏览器边播边读。
+     HTML、PDF 放在框里；HTML 由服务器加了沙盒，读不到这个网站的登录信息（见 preview-files.mjs）。 -->
+<style>
+  :root { color-scheme: light; --bg: #fff; --fg: #1f2328; --dim: #656d76; --line: #d8dee4; }
+  :root.dark { color-scheme: dark; --bg: #1a1a1a; --fg: #e6e6e6; --dim: #9a9a9a; --line: #333; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 13px/1.5 system-ui, -apple-system, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  #name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #where { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #jump { flex: 1; min-width: 120px; }
+  button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+  button:hover, button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+  #hint { display: flex; align-items: center; gap: 12px; padding: 6px 16px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, #d29922 18%, var(--bg)); }
+  #hint span { flex: 1; }
+  #text { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 8px 16px; outline: none; font: 12.5px/1.55 ui-monospace, Menlo, monospace; tab-size: 4; }
+  #text > div { white-space: pre; min-height: 1.55em; }
+  #text.wrap > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #media { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #media video { max-width: 100%; max-height: 100%; }
+  #media audio { width: min(640px, 100%); }
+  #frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+  #actions { margin-left: auto; display: flex; gap: 6px; }
+  #note { color: var(--dim); }
+  .message { padding: 48px 16px; text-align: center; color: var(--dim); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <span id="name"></span>
+  <span id="where" role="status"></span>
+  <input id="jump" type="range" min="0" max="1000" value="0" aria-label="跳到文件的哪个位置" hidden>
+  <button id="top" type="button" hidden>开头</button>
+  <button id="end" type="button" hidden>末尾</button>
+  <button id="wrap" type="button" aria-pressed="true" hidden>自动换行</button>
+  <span id="actions">
+    <span id="note" role="status"></span>
+    <button id="open" type="button" hidden>用默认应用打开</button>
+    <button id="reveal" type="button" hidden>在 Finder 中显示</button>
+    <button id="copy" type="button">复制路径</button>
+  </span>
+</header>
+<div id="hint" role="status" hidden><span></span><button id="hint-close" type="button">知道了</button></div>
+<main id="text" class="wrap" tabindex="0" hidden></main>
+<main id="media" hidden></main>
+<script>
+(function () {
+  'use strict';
+  var CHUNK = 128 * 1024;
+  var EDGE = 32 * 1024; // 每块多读这么多，用来找行尾，不把一行切成两半
+  var KEEP = 8; // 至少留几块；更远的、离屏幕 4 屏以外的丢掉
+  var $ = function (id) { return document.getElementById(id); };
+  var params = new URLSearchParams(location.hash.slice(1));
+  var src = params.get('src') || '';
+  var name = (params.get('path') || '').split('/').pop();
+  document.documentElement.classList.toggle('dark', params.get('dark') === '1');
+  document.title = name || '预览';
+  $('name').textContent = name;
+  $('name').title = params.get('path') || '';
+
+  function message(text) {
+    document.querySelectorAll('main').forEach(function (node) { node.hidden = true; });
+    var node = document.createElement('p');
+    node.className = 'message';
+    node.textContent = text;
+    document.body.appendChild(node);
+  }
+  if (src.indexOf('/__local/api/preview/') !== 0) { message('预览地址无效'); return; }
+
+  // ---------- 顶栏的按钮 ----------
+  var noteTimer = null;
+  function note(text) {
+    $('note').textContent = text;
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(function () { $('note').textContent = ''; }, 4000);
+  }
+
+  function openOnMac(reveal) {
+    var token = '';
+    try { token = localStorage.getItem('auth-token') || ''; } catch (e) { /* 下面会提示未登录 */ }
+    fetch('/__local/paths/open', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: params.get('project'), path: params.get('path'), reveal: reveal }),
+    }).then(function (response) {
+      return response.json().then(function (body) {
+        if (!response.ok) { throw new Error(body.error); }
+        note(reveal ? '已在 Finder 中显示' : body.revealed ? '不能直接打开，已在 Finder 中显示' : '已打开');
+      });
+    }).catch(function (error) { note(error.message || '打开失败'); });
+  }
+
+  $('open').hidden = $('reveal').hidden = params.get('local') !== '1';
+  $('open').addEventListener('click', function () { openOnMac(false); });
+  $('reveal').addEventListener('click', function () { openOnMac(true); });
+  $('copy').addEventListener('click', function () {
+    var area = document.createElement('textarea'); // 用 http 加 IP 打开时没有 navigator.clipboard
+    area.value = params.get('path') || '';
+    area.style.cssText = 'position: fixed; top: 0; opacity: 0;';
+    document.body.appendChild(area);
+    area.select();
+    var ok = document.execCommand('copy');
+    area.remove();
+    note(ok ? '已复制路径' : '复制失败');
+  });
+
+  if (/\.(html?|pdf)$/i.test(name)) {
+    var frame = document.createElement('iframe');
+    frame.id = 'frame';
+    frame.title = name;
+    frame.src = src;
+    document.body.appendChild(frame);
+    return;
+  }
+
+  var media = /\.(mp4|m4v|mov|webm|ogv)$/i.test(name) ? 'video' : /\.(mp3|wav|m4a|aac|flac|opus|oga|ogg|weba)$/i.test(name) ? 'audio' : null;
+  if (media) {
+    var player = document.createElement(media);
+    player.controls = true;
+    player.preload = 'metadata';
+    player.addEventListener('error', function () { message('浏览器播放不了这个文件。'); });
+    player.src = src;
+    $('media').appendChild(player);
+    $('media').hidden = false;
+    return;
+  }
+
+  // ---------- 文字 ----------
+  var box = $('text');
+  var total = null;
+  var decoder = null;
+  var blocks = []; // 连续的几块：{ index, node }
+  var turn = 0; // 跳到别处时加一，之前没读完的作废
+  var filling = false;
+
+  function sizeText(bytes) {
+    var units = ['B', 'KB', 'MB', 'GB'];
+    var unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit += 1; }
+    return (unit ? bytes.toFixed(1) : bytes) + ' ' + units[unit];
+  }
+
+  // 第 index 块从哪个字节开始：这一块开头之后的第一行。很长的一行（压缩过的 JSON）找不到行尾，就从这里切，避开半个字。
+  // 上一块的结尾用同样的算法，所以两块正好接上。
+  function startOf(bytes, from) {
+    var limit = Math.min(bytes.length, from + EDGE);
+    var newline = bytes.subarray(from, limit).indexOf(10);
+    if (newline !== -1) { return from + newline + 1; }
+    var at = from;
+    while (at < limit && at < from + 3 && (bytes[at] & 0xc0) === 0x80) { at += 1; }
+    return at;
+  }
+
+  function read(index) {
+    var from = index * CHUNK;
+    return fetch(src, { headers: { range: 'bytes=' + from + '-' + (from + CHUNK + EDGE - 1) }, cache: 'no-store' }).then(function (response) {
+      if (response.status === 416) { total = 0; return ''; }
+      if (response.status !== 206) {
+        return response.text().then(function (text) { throw new Error(response.status < 500 && text.length < 200 ? text : '读取失败'); });
+      }
+      total = Number(response.headers.get('content-range').split('/')[1]);
+      return response.arrayBuffer().then(function (buffer) {
+        var bytes = new Uint8Array(buffer);
+        if (!decoder) { // 不是 UTF-8 就按 GB18030（GBK）
+          try {
+            new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(index ? startOf(bytes, 0) : 0), { stream: true });
+            decoder = new TextDecoder('utf-8');
+          } catch (e) { decoder = new TextDecoder('gb18030'); }
+        }
+        var start = index ? startOf(bytes, 0) : 0;
+        var end = bytes.length > CHUNK && from + CHUNK < total ? startOf(bytes, CHUNK) : bytes.length;
+        return decoder.decode(bytes.subarray(start, end)).replace(/\r?\n$/, '');
+      });
+    });
+  }
+
+  function last() { return Math.max(0, Math.ceil(total / CHUNK) - 1); }
+
+  function block(index, text) {
+    var node = document.createElement('div');
+    node.textContent = text;
+    return { index: index, node: node };
+  }
+
+  // 浏览器的查找只看得到网页里现有的文字。按 Cmd+F 时说明能搜到哪一段；整个文件都读进来了就不用提示。
+  var hinting = false;
+  function updateHint() {
+    var partial = blocks.length > 0 && (blocks[0].index > 0 || blocks[blocks.length - 1].index < last());
+    $('hint').hidden = !(hinting && partial);
+    if ($('hint').hidden) { return; }
+    var percent = function (index) { return (Math.min(1, index * CHUNK / total) * 100).toFixed(1).replace(/\.0$/, '') + '%'; };
+    var text = '浏览器的查找只能搜到已经读进来的部分，现在是文件的 ' + percent(blocks[0].index) + ' 到 ' + percent(blocks[blocks.length - 1].index + 1)
+      + '。要搜整个文件，可以让 Claude 帮你查。';
+    var node = $('hint').firstElementChild;
+    if (node.textContent !== text) { node.textContent = text; }
+  }
+  $('hint-close').addEventListener('click', function () { hinting = false; updateHint(); box.focus(); });
+
+  function update() {
+    updateHint();
+    var first = blocks.find(function (item) { return item.node.offsetTop + item.node.offsetHeight > box.scrollTop + box.offsetTop; }) || blocks[0];
+    if (!first || total === null) { return; }
+    var inner = Math.max(0, box.scrollTop + box.offsetTop - first.node.offsetTop) / Math.max(1, first.node.offsetHeight);
+    var atEnd = blocks[blocks.length - 1].index === last() && box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
+    var part = atEnd && box.scrollTop > 0 ? 1 : total ? Math.min(1, (first.index + inner) * CHUNK / total) : 0;
+    $('where').textContent = sizeText(total) + ' · ' + Math.round(part * 100) + '%';
+    if (document.activeElement !== $('jump') || !dragging) { $('jump').value = Math.round(part * 1000); }
+  }
+
+  function fill() {
+    if (filling || !blocks.length) { return; }
+    var screen = box.clientHeight || 600;
+    var head = blocks[0];
+    var tail = blocks[blocks.length - 1];
+    var index = null;
+    if (tail.index < last() && box.scrollHeight - box.scrollTop - screen < 2 * screen) { index = tail.index + 1; }
+    else if (head.index > 0 && box.scrollTop < 2 * screen) { index = head.index - 1; }
+    if (index === null) { return; }
+    filling = true;
+    var mine = turn;
+    read(index).then(function (text) {
+      if (mine !== turn) { return; }
+      var item = block(index, text);
+      if (index > tail.index) {
+        box.appendChild(item.node);
+        blocks.push(item);
+        while (blocks.length > KEEP && blocks[0].node.offsetHeight < box.scrollTop - 4 * screen) {
+          var before = box.scrollHeight;
+          var top = box.scrollTop;
+          blocks.shift().node.remove();
+          box.scrollTop = top - (before - box.scrollHeight);
+        }
+      } else {
+        var height = box.scrollHeight;
+        var at = box.scrollTop;
+        box.prepend(item.node);
+        blocks.unshift(item);
+        box.scrollTop = at + box.scrollHeight - height;
+        while (blocks.length > KEEP && box.scrollHeight - blocks[blocks.length - 1].node.offsetHeight > box.scrollTop + 5 * screen) {
+          blocks.pop().node.remove();
+        }
+      }
+    }).catch(function (error) {
+      if (mine === turn) { $('where').textContent = '读取失败：' + error.message; turn += 1; blocks = []; }
+    }).then(function () {
+      filling = false;
+      if (blocks.length) { update(); fill(); }
+    });
+  }
+
+  // part：0 到 1，文件的哪个位置
+  function go(part) {
+    turn += 1;
+    var mine = turn;
+    var position = part * (total || 0) / CHUNK;
+    var index = total === null ? 0 : Math.min(last(), Math.floor(position));
+    return read(index).then(function (text) {
+      if (mine !== turn) { return; }
+      var item = block(index, text);
+      box.replaceChildren(item.node);
+      blocks = [item];
+      box.scrollTop = part >= 1 ? box.scrollHeight : (position - index) * item.node.offsetHeight;
+      update();
+      fill();
+    });
+  }
+
+  var dragging = false;
+  var timer = null;
+  $('jump').addEventListener('input', function () {
+    dragging = true;
+    clearTimeout(timer);
+    timer = setTimeout(function () { go($('jump').value / 1000).catch(failed); }, 80);
+  });
+  $('jump').addEventListener('change', function () { dragging = false; });
+  $('top').addEventListener('click', function () { go(0).catch(failed); box.focus(); });
+  $('end').addEventListener('click', function () { go(1).catch(failed); box.focus(); });
+  $('wrap').addEventListener('click', function () {
+    var on = box.classList.toggle('wrap');
+    $('wrap').setAttribute('aria-pressed', String(on));
+    fill();
+  });
+  box.addEventListener('scroll', function () { update(); fill(); }, { passive: true });
+  window.addEventListener('resize', function () { update(); fill(); });
+  window.addEventListener('keydown', function (event) {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') { // 不拦，浏览器的查找照常打开
+      hinting = true;
+      updateHint();
+      return;
+    }
+    var up = event.key === 'Home' || (event.metaKey && event.key === 'ArrowUp');
+    var down = event.key === 'End' || (event.metaKey && event.key === 'ArrowDown');
+    if ((!up && !down) || event.target === $('jump')) { return; }
+    event.preventDefault();
+    go(down ? 1 : 0).catch(failed);
+  });
+
+  function failed(error) { message(error.message || '读取失败'); }
+
+  box.hidden = false;
+  go(0).then(function () {
+    if (!total) { message('空文件'); return; }
+    ['jump', 'top', 'end', 'wrap'].forEach(function (id) { $(id).hidden = false; });
+    box.focus();
+  }).catch(failed);
+})();
+</script>
+</body>
+</html>

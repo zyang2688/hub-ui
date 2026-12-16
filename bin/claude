@@ -1,0 +1,25 @@
+#!/bin/sh
+# 标签页里的终端用 `bash -c "claude ..."` 启动 Claude。launcher 把本目录放到 PATH 最前面，所以先到这里。
+# 真正的 claude 由 launcher 找好，放在 HUB_UI_CLAUDE 里（见 server/config.mjs 的 findClaude）。
+if [ -z "${HUB_UI_CLAUDE:-}" ]; then
+  echo "这个脚本由 Hub UI 调用。平时请直接运行你自己安装的 claude。" >&2
+  exit 127
+fi
+
+# 恢复会话时先判断该怎么打开（见 server/resume-target.mjs）。判断失败就按原样恢复，不影响正常使用。
+if [ "${1:-}" = "--resume" ] && [ -n "${2:-}" ]; then
+  here=$(cd "$(dirname "$0")/.." && pwd -P)
+  target=$("${HUB_UI_NODE:-node}" "$here/server/resume-target.mjs" "$2" 2>/dev/null)
+  case "$target" in
+    "attach "*)
+      # 后台会话不能 --resume；attach 不接受恢复时的其他参数。
+      exec "$HUB_UI_CLAUDE" attach "${target#attach }"
+      ;;
+    "resume "*)
+      shift 2
+      exec "$HUB_UI_CLAUDE" --resume "${target#resume }" "$@"
+      ;;
+  esac
+fi
+
+exec "$HUB_UI_CLAUDE" "$@"
