@@ -701,8 +701,12 @@
   var tabs = {
     server: [], pending: [], background: [], last: pref('local-last-session', {}), loggedIn: false, signature: '', closedAt: {}, busy: false, again: false,
     closing: {}, serverOffset: 0,
+    order: pref('local-tab-order', []), // 拖出来的顺序：项目的 key，见 installTabDrag
+    dragging: false,
     closed: {}, // 关掉时记下了会话的项目：{ 项目路径: { count, closedAt } }，见 restoreWorkspace
   };
+  var ORDER_PREF = 'local-tab-order';
+  if (!Array.isArray(tabs.order)) { tabs.order = []; }
   var PENDING_MS = 20000;
   var CLOSING_MS = 10000;
 
@@ -817,7 +821,7 @@
     return tab.projectId || (tab.projectPath ? 'path:' + tab.projectPath : 'tab:' + tab.key);
   }
 
-  // 标签栏上的项目标签，按项目里最早打开的会话排：[{ key, projectId, name, path, tabs, background }]
+  // 标签栏上的项目标签。拖过的按拖出来的顺序，其余的跟在后面，按项目里最早打开的会话排：[{ key, projectId, name, path, tabs, background }]
   function projectTabs() {
     var groups = [];
     function groupOf(key) { return groups.find(function (item) { return item.key === key; }); }
@@ -836,7 +840,8 @@
       var group = groupOf(projectKey(item));
       if (group) { group.background.push(item); }
     });
-    return groups;
+    function rank(group) { var at = tabs.order.indexOf(group.key); return at < 0 ? tabs.order.length : at; }
+    return groups.sort(function (a, b) { return rank(a) - rank(b); });
   }
 
   // 点项目标签时去哪个会话：上次在这个项目里看的那个；没有就去最近有动静的。
@@ -1102,6 +1107,7 @@
       }, [icon('clip'), el('span', { class: 'lt-upload-text' })]),
     ]);
     document.body.appendChild(bar);
+    installTabDrag(bar.querySelector('.lt-list'));
     window.addEventListener('resize', updateTabEdges);
     return bar;
   }
@@ -1337,6 +1343,7 @@
   function renderTabs() {
     var root = document.documentElement;
     if (!tabs.loggedIn) {
+      tabs.dragging = false;
       root.classList.remove('local-tabs-on', 'local-files-docked', 'local-files-shown', 'local-files-rail');
       ['local-tabs', 'local-files', 'local-files-backdrop', 'local-files-rail'].forEach(function (id) {
         var node = document.getElementById(id);
@@ -1364,7 +1371,7 @@
     var groups = projectTabs();
     syncCurrent(bar, groups, activeKey);
     var signature = JSON.stringify([groups, groups.map(function (group) { return group.tabs.concat(group.background).map(dotState); }), activeKey]);
-    if (signature === tabs.signature) { return; }
+    if (signature === tabs.signature || tabs.dragging) { return; } // 正在拖标签：放下时再画
     tabs.signature = signature;
     if (switcher) { switcher.refresh(); }
     var container = bar.querySelector('.lt-list');
@@ -1401,8 +1408,118 @@
       ]);
     }));
     var activeNode = container.querySelector('.lt-tab.active');
+    if (tabs.reveal) { // 刚拖完：停在放下的地方，不滚回正在看的那个
+      activeNode = Array.from(container.children).find(function (node) { return node.getAttribute('data-project') === tabs.reveal; });
+      tabs.reveal = null;
+    }
     if (activeNode) { activeNode.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
     updateTabEdges();
+  }
+
+  // ---------- 拖动标签换顺序 ----------
+  // 用鼠标或触控笔左右拖；手指在标签栏上滑动是滚动，不算拖。顺序按项目记在本浏览器里。
+  // 拖着的标签跟着指针走，越过旁边标签的中线就让旁边的挪过去。拖的过程中标签栏不重画（见 renderTabs）。
+  var DRAG_START = 5; // 动了这么多像素才算拖，不然是点
+  var DRAG_EDGE = 36; // 靠近两头这么近时自动滚动
+
+  function installTabDrag(list) {
+    var drag = null;
+    var endedAt = 0;
+
+    function tabNodes() { return Array.from(list.querySelectorAll('.lt-tab')); }
+
+    function place() {
+      var box = list.getBoundingClientRect();
+      var node = drag.node;
+      var first = list.firstElementChild;
+      var last = list.lastElementChild;
+      // 都按标签栏内容里的位置算，滚动了也对
+      var left = Math.max(first.offsetLeft, Math.min(drag.x - box.left + list.scrollLeft - drag.grab, last.offsetLeft + last.offsetWidth - node.offsetWidth));
+      // 只挪旁边的，拖着的这个节点不动
+      for (var next = node.nextElementSibling; next && left + node.offsetWidth > next.offsetLeft + next.offsetWidth / 2; next = node.nextElementSibling) { list.insertBefore(next, node); }
+      for (var before = node.previousElementSibling; before && left < before.offsetLeft + before.offsetWidth / 2; before = node.previousElementSibling) { list.insertBefore(before, node.nextSibling); }
+      node.style.transform = 'translateX(' + (left - node.offsetLeft) + 'px)';
+    }
+
+    function scrollAtEdge() {
+      if (!drag || !drag.moving) { return; }
+      var box = list.getBoundingClientRect();
+      var step = drag.x < box.left + DRAG_EDGE ? -8 : drag.x > box.right - DRAG_EDGE ? 8 : 0;
+      if (step) {
+        var was = list.scrollLeft;
+        list.scrollLeft += step;
+        if (list.scrollLeft !== was) { place(); }
+      }
+      drag.frame = requestAnimationFrame(scrollAtEdge);
+    }
+
+    function finish(keep) {
+      if (!drag) { return; }
+      var ended = drag;
+      drag = null;
+      document.removeEventListener('keydown', onKey, true);
+      if (!ended.moving) { return; }
+      cancelAnimationFrame(ended.frame);
+      endedAt = Date.now();
+      ended.node.classList.remove('dragging');
+      ended.node.style.transform = '';
+      document.documentElement.classList.remove('local-tab-dragging');
+      tabs.dragging = false;
+      if (keep) {
+        var order = tabNodes().map(function (node) { return node.getAttribute('data-project'); });
+        if (order.join('\n') !== ended.order.join('\n')) {
+          tabs.order = order;
+          savePref(ORDER_PREF, order);
+        }
+      }
+      tabs.signature = ''; // 补上拖的时候没画的；取消时也靠它回到原来的顺序
+      tabs.reveal = ended.node.getAttribute('data-project');
+      renderTabs();
+    }
+
+    function onKey(event) {
+      if (event.key !== 'Escape' || !drag || !drag.moving) { return; }
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+    }
+
+    list.addEventListener('pointerdown', function (event) {
+      var node = event.target.closest('.lt-tab');
+      if (drag || !node || event.button !== 0 || event.pointerType === 'touch' || event.target.closest('.lt-close')) { return; }
+      drag = { node: node, id: event.pointerId, x: event.clientX, from: event.clientX, grab: event.clientX - node.getBoundingClientRect().left, moving: false };
+      document.addEventListener('keydown', onKey, true);
+    });
+    // 在整个窗口上听：一按下就甩出标签栏的也算
+    window.addEventListener('pointermove', function (event) {
+      if (!drag || event.pointerId !== drag.id) { return; }
+      if (!(event.buttons & 1)) { finish(false); return; } // 在别处松开了，没收到
+      drag.x = event.clientX;
+      if (!drag.moving) {
+        if (Math.abs(drag.x - drag.from) < DRAG_START) { return; }
+        if (!drag.node.isConnected) { // 按下之后标签栏刚好重画过：换成新的那个
+          var key = drag.node.getAttribute('data-project');
+          drag.node = tabNodes().find(function (node) { return node.getAttribute('data-project') === key; });
+          if (!drag.node) { finish(false); return; }
+        }
+        if (tabNodes().length < 2) { return; }
+        drag.moving = true;
+        drag.order = tabNodes().map(function (node) { return node.getAttribute('data-project'); });
+        tabs.dragging = true;
+        list.setPointerCapture(event.pointerId); // 指针移出标签栏、移出窗口也接着拖
+        drag.node.classList.add('dragging');
+        document.documentElement.classList.add('local-tab-dragging');
+        drag.frame = requestAnimationFrame(scrollAtEdge);
+      }
+      place();
+    });
+    window.addEventListener('pointerup', function (event) { if (drag && event.pointerId === drag.id) { finish(true); } });
+    window.addEventListener('pointercancel', function (event) { if (drag && event.pointerId === drag.id) { finish(false); } });
+    list.addEventListener('lostpointercapture', function (event) { if (drag && event.pointerId === drag.id) { finish(false); } });
+    // 松手后浏览器还会补一个点击，别当成点了标签
+    list.addEventListener('click', function (event) {
+      if (Date.now() - endedAt < 100) { event.stopPropagation(); event.preventDefault(); }
+    }, true);
   }
 
   // 标签多了滚出去看不见时，那一侧有项目有新消息或在等你选择，就在标签栏边上放一个提示，点它滚过去。
@@ -4774,6 +4891,9 @@
       '.lt-tab.active { background: hsl(var(--card)); color: hsl(var(--foreground)); border-color: hsl(var(--border));',
       '  box-shadow: 0 1px 2px rgb(0 0 0 / .08); }',
       '.lt-tab.pending { padding-right: 10px; }',
+      '.lt-list { position: relative; } .lt-tab { user-select: none; -webkit-user-select: none; }',
+      '.lt-tab.dragging { position: relative; z-index: 2; background: hsl(var(--card)); color: hsl(var(--foreground)); border-color: hsl(var(--border)); box-shadow: 0 3px 10px rgb(0 0 0 / .18); }',
+      'html.local-tab-dragging, html.local-tab-dragging * { cursor: grabbing !important; }',
       '.lt-proj { font-weight: 600; flex: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
       '.lt-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 999px; text-align: center; font-size: 11px; line-height: 17px;',
       '  font-variant-numeric: tabular-nums; background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }',
